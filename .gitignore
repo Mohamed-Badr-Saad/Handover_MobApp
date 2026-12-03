@@ -2,3 +2,7 @@ supabase/.temp/
 supabase/.branches/
 .env
 *.local
+node_modules/
+.dev.vars
+.wrangler/
+pnpm-debug.log*

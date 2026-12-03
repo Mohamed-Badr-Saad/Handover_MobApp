@@ -115,20 +115,33 @@
     };
   }
 
+  /* Equipment tag <-> row. The object shape matches the shared-folder app's
+     equipment_tags.json, so tags move between the two apps without losing fields. */
   function tagOut(r) {
     return {
-      tagNo: r.tag_no, type: r.type || "OT", upper: r.upper_equipment || "", lrv: r.lrv || "", urv: r.urv || "",
-      unit_: r.unit || "", valveSize: r.valve_size || "", descEn: r.description || "", area: r.area || "",
+      tagNo: r.tag_no, type: r.type || "OT", upper: r.upper_equipment || "", alt: r.alt || [],
+      descEn: r.description || "", area: r.area || "",
+      lrv: r.lrv || "", urv: r.urv || "", uom: r.unit || "", valveSize: r.valve_size || "",
+      swHealthy: r.sw_healthy || "", swActive: r.sw_active || "", pcvSp: r.pcv_sp || "",
+      service: r.service || "", serial: r.serial || "", system: r.system || "", comment: r.comment || "",
+      addedBy: r.added_by || "", createdAt: r.created_at || "", updatedAt: r.updated_at || "",
       active: r.active !== false
     };
   }
+  function txt(v) { return v == null ? "" : String(v).trim(); }
+  function cleanTagNo(v) { return txt(v).toUpperCase().replace(/\s+/g, " "); }
   function tagIn(t) {
-    return {
-      tag_no: String(t.tagNo || "").toUpperCase().trim(), type: t.type || "OT", upper_equipment: t.upper || "",
-      lrv: t.lrv == null ? "" : String(t.lrv), urv: t.urv == null ? "" : String(t.urv), unit: t.unit_ || t.unit || "",
-      valve_size: t.valveSize == null ? "" : String(t.valveSize), description: t.descEn || "", area: t.area || "",
-      active: t.active !== false, updated_at: new Date().toISOString()
+    var row = {
+      tag_no: cleanTagNo(t.tagNo), type: TYPE_EN[t.type] ? t.type : "OT", upper_equipment: txt(t.upper),
+      alt: Array.isArray(t.alt) ? t.alt.map(cleanTagNo).filter(Boolean) : [],
+      description: txt(t.descEn), area: txt(t.area),
+      lrv: txt(t.lrv), urv: txt(t.urv), unit: txt(t.uom != null ? t.uom : (t.unit_ != null ? t.unit_ : t.unit)),
+      valve_size: txt(t.valveSize), sw_healthy: txt(t.swHealthy), sw_active: txt(t.swActive), pcv_sp: txt(t.pcvSp),
+      service: txt(t.service), serial: txt(t.serial), system: txt(t.system), comment: txt(t.comment),
+      active: t.active !== false
     };
+    if (t.addedBy) { row.added_by = txt(t.addedBy); }
+    return row;   // updated_at / created_at are set by the database (one clock for every phone)
   }
 
   var HEADER_COLS = "id,legacy_id,db,title,snippet,status,area,location,tags,team_ids,due_date,created_by,created_by_name," +
@@ -352,8 +365,14 @@
   function tags() { return master.tags; }
   function allTags() { return master.allTags || master.tags; }
   function tagByNumber(no) {
-    var n = String(no || "").toUpperCase();
+    var n = cleanTagNo(no);
     for (var i = 0; i < master.tags.length; i++) { if (master.tags[i].tagNo === n) { return master.tags[i]; } }
+    return null;
+  }
+  /* Active or deactivated. */
+  function tagByNumberAny(no) {
+    var n = cleanTagNo(no), list = allTags();
+    for (var i = 0; i < list.length; i++) { if (list[i].tagNo === n) { return list[i]; } }
     return null;
   }
   function upperEquipmentList() {
@@ -393,28 +412,51 @@
     master.areas = master.areas.filter(function (a) { return a.id !== id; });
   }
 
-  async function importTags(rows) {
+  /* opts.onlyNew: add tags that are not in the register yet and never touch
+     existing ones (used by handover imports, which any engineer can run). */
+  async function importTags(rows, opts) {
+    opts = opts || {};
     var have = {};
-    master.tags.forEach(function (t) { have[t.tagNo] = true; });
-    var list = (rows || []).map(tagIn).filter(function (t) { return t.tag_no; });
+    allTags().forEach(function (t) { have[t.tagNo] = true; });
+    var seen = {};
+    var list = (rows || []).map(tagIn).filter(function (t) {
+      if (!t.tag_no || seen[t.tag_no]) { return false; }
+      seen[t.tag_no] = true;
+      return !(opts.onlyNew && have[t.tag_no]);
+    });
     var added = 0, updated = 0;
     list.forEach(function (t) { if (have[t.tag_no]) { updated++; } else { added++; } });
     var parts = chunks(list, 500);
     for (var i = 0; i < parts.length; i++) {
-      must(await sb.from("equipment_tags").upsert(parts[i], { onConflict: "tag_no" }), "tags");
+      must(await sb.from("equipment_tags").upsert(parts[i], { onConflict: "tag_no", ignoreDuplicates: !!opts.onlyNew }), "tags");
     }
     await loadTags();
     return { added: added, updated: updated };
   }
-  async function upsertTag(t) {
-    must(await sb.from("equipment_tags").upsert(tagIn(t), { onConflict: "tag_no" }), "tag");
+  /* Add a new tag (insert only - fails if the number exists) or save an edit. */
+  async function addTag(t) {
+    if (me && !t.addedBy) { t = Object.assign({}, t, { addedBy: me.name }); }
+    must(await sb.from("equipment_tags").insert(tagIn(t)), "tag");
     await loadTags();
-    return tagByNumber(t.tagNo);
+    return tagByNumber(t.tagNo) || tagByNumberAny(t.tagNo);
+  }
+  async function upsertTag(t) {
+    var row = tagIn(t);
+    var exists = !!tagByNumberAny(row.tag_no);
+    if (exists) {
+      var no = row.tag_no; delete row.tag_no; delete row.added_by;
+      var res = must(await sb.from("equipment_tags").update(row).eq("tag_no", no).select("tag_no"), "tag");
+      if (!res || !res.length) { var pe = new Error("tag: not allowed"); pe.name = "PermissionError"; throw pe; }
+    } else {
+      return addTag(t);
+    }
+    await loadTags();
+    return tagByNumberAny(t.tagNo);
   }
   async function bulkSetArea(tagNos, area) {
     var parts = chunks(tagNos || [], 200);
     for (var i = 0; i < parts.length; i++) {
-      must(await sb.from("equipment_tags").update({ area: area || "", updated_at: new Date().toISOString() }).in("tag_no", parts[i]), "tags");
+      must(await sb.from("equipment_tags").update({ area: area || "" }).in("tag_no", parts[i]), "tags");
     }
     await loadTags();
   }
@@ -876,6 +918,18 @@
     must(await sb.rpc("mark_all_read"), "read");
   }
 
+  /* ---------------------------------------------------------------- phone notifications */
+
+  async function pushSubscribe(endpoint, p256dh, auth, ua) {
+    must(await sb.rpc("push_subscribe", { p_endpoint: endpoint, p_p256dh: p256dh, p_auth: auth, p_ua: ua || "" }), "push");
+  }
+  async function pushUnsubscribe(endpoint) {
+    must(await sb.rpc("push_unsubscribe", { p_endpoint: endpoint }), "push");
+  }
+  async function pushTest() {
+    return Number(must(await sb.rpc("push_test"), "push")) || 0;
+  }
+
   /* ---------------------------------------------------------------- imports */
 
   async function addHandovers(list, onProgress) {
@@ -1087,7 +1141,7 @@
   async function releaseLock() { return null; }
 
   global.Store = {
-    STATUSES: STATUSES, FOLLOWUP: FOLLOWUP, TYPE: TYPE_EN, normalizeStatus: normalizeStatus,
+    STATUSES: STATUSES, FOLLOWUP: FOLLOWUP, TYPE: TYPE_EN, TYPE_EN: TYPE_EN, normalizeStatus: normalizeStatus,
     client: sb, idb: idb,
     // sign-in
     roster: roster, signIn: signIn, createAccount: createAccount, signOut: signOut, loadMe: loadMe,
@@ -1099,7 +1153,7 @@
     loadMaster: loadMaster, loadTags: loadTags, users: users, userById: userById, canSignIn: canSignIn,
     tags: tags, allTags: allTags, tagByNumber: tagByNumber, upperEquipmentList: upperEquipmentList, structure: structure,
     addArea: addArea, addAreas: addAreas, removeArea: removeArea,
-    importTags: importTags, upsertTag: upsertTag, bulkSetArea: bulkSetArea,
+    importTags: importTags, upsertTag: upsertTag, addTag: addTag, tagByNumberAny: tagByNumberAny, cleanTagNo: cleanTagNo, bulkSetArea: bulkSetArea,
     upsertUser: upsertUser, setUserActive: setUserActive, loadStandardStaff: loadStandardStaff,
     clearUserPassword: clearUserPassword,
     // views
@@ -1115,6 +1169,7 @@
     putAttachment: putAttachment, appendAttachments: appendAttachments, getAttachmentFile: getAttachmentFile,
     // notifications
     addNotification: addNotification, listNotifications: listNotifications, loadReads: loadReads,
+    pushSubscribe: pushSubscribe, pushUnsubscribe: pushUnsubscribe, pushTest: pushTest,
     isUnread: isUnread, markRead: markRead, markAllRead: markAllRead,
     // imports, archive, backup
     addHandovers: addHandovers, importArchive: importArchive, clearArchive: clearArchive, loadArchive: loadArchive, archiveInfo: archiveInfo,

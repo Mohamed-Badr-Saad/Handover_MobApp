@@ -1512,6 +1512,7 @@
         '<div class="field"><label>' + esc(t("eq.serial")) + '</label><input class="input" id="n-serial"></div>' +
       "</div>" +
       '<div class="field"><label>' + esc(t("eq.comment")) + '</label><input class="input" id="n-comment"></div>' +
+      (existing ? '<label class="check-line"><input type="checkbox" id="n-active"> ' + esc(t("eq.activeLabel")) + "</label>" : "") +
       '<div class="err-msg hidden" id="n-err"></div>';
 
     var seed = existing || { tagNo: opts.prefillNo || "" };
@@ -1526,6 +1527,8 @@
     body.querySelector("#n-serial").value = seed.serial || "";
     body.querySelector("#n-comment").value = seed.comment || "";
     if (existing && existing.type) { body.querySelector("#n-type").value = existing.type; }
+    if (existing) { body.querySelector("#n-active").checked = existing.active !== false; }
+    var reactivateOk = false;
 
     global.UI.modal({
       title: existing ? t("common.edit") + " — " + existing.tagNo : t("eq.addTitle"),
@@ -1535,18 +1538,40 @@
         {
           label: t("common.save"), primary: true,
           before: function (b) {
-            var no = existing ? existing.tagNo : $("#n-no", b).value.trim().toUpperCase();
             var err = $("#n-err", b);
-            if (!no) { err.textContent = t("err.tagNumberRequired"); err.classList.remove("hidden"); return false; }
-            if (!existing && S.tagByNumber(no)) { err.textContent = t("eq.duplicate"); err.classList.remove("hidden"); return false; }
+            function fail(msg) { err.textContent = msg; err.classList.remove("hidden"); return false; }
+            var no = existing ? existing.tagNo : S.cleanTagNo($("#n-no", b).value);
+            if (!no) { return fail(t("err.tagNumberRequired")); }
+            if (!existing) {
+              if (no.length > 40 || !/^[A-Z0-9][A-Z0-9 ._\/#-]*$/.test(no)) { return fail(t("eq.badNumber")); }
+              var same = S.tagByNumberAny(no);
+              if (same && same.active !== false) { return fail(t("eq.duplicate")); }
+              if (same) {
+                if (!S.isAdmin()) { return fail(t("eq.inactiveExists")); }
+                if (!reactivateOk) {
+                  reactivateOk = true;
+                  // show the saved details so nothing is wiped by an empty form
+                  [["#n-upper", "upper"], ["#n-en", "descEn"], ["#n-uom", "uom"], ["#n-lrv", "lrv"], ["#n-urv", "urv"],
+                   ["#n-size", "valveSize"], ["#n-service", "service"], ["#n-serial", "serial"], ["#n-comment", "comment"]].forEach(function (p) {
+                    var inp = $(p[0], b);
+                    if (inp && !inp.value.trim() && same[p[1]]) { inp.value = same[p[1]]; }
+                  });
+                  if (same.type) { $("#n-type", b).value = same.type; }
+                  if (same.area && !$("#n-area", b).value) { $("#n-area", b).value = same.area; }
+                  return fail(t("eq.reactivateHint"));
+                }
+                existing = same;   // an administrator re-adds a deactivated tag: update and reactivate it
+              }
+            }
             var typeId = $("#n-type", b).value;
-            var upper = $("#n-upper", b).value.trim();
+            var upper = S.cleanTagNo($("#n-upper", b).value);
             var descEn = $("#n-en", b).value.trim();
+            var activeBox = $("#n-active", b);
             return {
               tagNo: no,
               upper: upper,
               alt: existing ? (existing.alt || []) : [],
-              descEn: descEn || ((S.TYPE_EN[typeId] || "Instrument") + (upper ? " on " + upper : "")),
+              descEn: descEn || ((S.TYPE[typeId] || "Instrument") + (upper ? " on " + upper : "")),
               type: typeId,
               area: $("#n-area", b).value,
               uom: $("#n-uom", b).value.trim(),
@@ -1560,26 +1585,34 @@
               serial: $("#n-serial", b).value.trim(),
               system: existing ? (existing.system || "") : "",
               comment: $("#n-comment", b).value.trim(),
-              active: existing ? (existing.active !== false) : true,
-              createdAt: existing ? (existing.createdAt || "") : new Date().toISOString()
+              active: activeBox ? activeBox.checked : true,
+              isEdit: !!existing
             };
           }
         }
       ]
     }).then(async function (tag) {
       if (!tag) { return; }
+      var isEdit = tag.isEdit; delete tag.isEdit;
       global.UI.busy(true, t("common.saving"));
       try {
-        await S.upsertTag(tag);
-        global.UI.toast(t("eq.added"), "ok");
-        if (opts.onDone) { opts.onDone(tag); }
-      } catch (e) { global.UI.toast(t("err.write"), "err"); }
-      global.UI.busy(false);
+        var saved = isEdit ? await S.upsertTag(tag) : await S.addTag(tag);
+        global.UI.busy(false);
+        global.UI.toast(t(isEdit ? "eq.saved" : "eq.added"), "ok");
+        if (opts.onDone) { opts.onDone(saved || tag); }
+      } catch (e) {
+        global.UI.busy(false);
+        var msg = e.code === "23505" ? t("eq.duplicate")
+          : e.name === "PermissionError" ? t(isEdit ? "eq.adminOnly" : "eq.noRights")
+          : !navigator.onLine ? t("eq.offline")
+          : t("err.write");
+        global.UI.toast(msg, "err");
+      }
     });
   }
 
   async function equipmentDetail(tagNo) {
-    var tag = S.tagByNumber(tagNo);
+    var tag = S.tagByNumber(tagNo) || S.tagByNumberAny(tagNo);
     if (!tag) { view().innerHTML = emptyBlock(t("err.notFound")); return; }
     var st = S.structure();
     var all = await S.listHandovers();
@@ -1615,7 +1648,7 @@
         "<h1>" + esc(tag.tagNo) + "</h1><p>" + esc(tagDesc(tag)) + "</p></div>" +
         '<div class="spacer"></div>' +
         '<div class="btn-row"><button class="btn primary" id="new-for-tag">' + esc(t("ho.new")) + "</button>" +
-        '<button class="btn" id="edit-tag">' + esc(t("common.edit")) + "</button>" +
+        (S.isAdmin() ? '<button class="btn" id="edit-tag">' + esc(t("common.edit")) + "</button>" : "") +
         '<button class="btn ghost" id="btn-back">' + esc(t("common.back")) + "</button></div>" +
       "</div>" +
 
@@ -1664,9 +1697,11 @@
     wireCards(view());
     $("#btn-back").addEventListener("click", function () { go("#/equipment"); });
     $("#new-for-tag").addEventListener("click", function () { go("#/handover/new"); });
-    $("#edit-tag").addEventListener("click", function () {
-      tagDialog({ tag: tag, onDone: function () { equipmentDetail(tagNo); } });
-    });
+    if ($("#edit-tag")) {
+      $("#edit-tag").addEventListener("click", function () {
+        tagDialog({ tag: tag, onDone: function () { equipmentDetail(tagNo); } });
+      });
+    }
     $$("[data-goto]").forEach(function (el) {
       el.addEventListener("click", function () { go("#/handover/" + el.getAttribute("data-goto")); });
     });
@@ -1740,6 +1775,7 @@
     view().innerHTML =
       '<div class="page-head"><div><h1>' + esc(t("notif.title")) + "</h1><p>" + esc(t("notif.sub")) + "</p></div>" +
         '<div class="spacer"></div><button class="btn" id="mark-all">' + esc(t("notif.markAll")) + "</button></div>" +
+      '<div id="push-strip"></div>' +
       (list.length ? '<div class="list">' + list.map(function (n) {
         var unread = isUnread(n, me);
         return '<div class="row-card' + (unread ? " unread" : "") + '" data-id="' + esc(n.handoverId || "") + '" data-nid="' + esc(n.id || "") + '"' +
@@ -1770,6 +1806,7 @@
         if (id) { go("#/handover/" + id); }
       });
     });
+    if (global.Push) { global.Push.strip($("#push-strip")); }
     $("#mark-all").addEventListener("click", async function () {
       try { await markAllRead(me); } catch (e) { global.UI.toast(t("err.write"), "err"); }
       global.App.refreshBadges();
@@ -1818,6 +1855,8 @@
             '<input type="password" class="input" id="cp-new2" autocomplete="new-password"></div>' +
           '<div class="err-msg hidden" id="cp-err"></div>' +
           '<button class="btn" id="cp-save">' + esc(t("common.save")) + "</button></div>" +
+        '<div class="card"><h3>' + esc(t("push.cardTitle")) + "</h3>" +
+          '<div id="push-card"></div></div>' +
         '<div class="card"><h3>' + esc(t("pwa.installTitle")) + "</h3>" +
           '<div class="small" id="install-help"></div></div>' +
         '<div class="card"><h3>' + esc(t("pwa.aboutTitle")) + "</h3>" +
@@ -1834,6 +1873,7 @@
     $("#switch-user").addEventListener("click", function () { global.App.pickUser(true); });
     $("#sign-out").addEventListener("click", function () { global.App.signOut(); });
     if (global.App.installHelp) { global.App.installHelp($("#install-help")); }
+    if (global.Push) { global.Push.card($("#push-card")); }
     $("#app-update").addEventListener("click", function () { if (global.App.checkUpdate) { global.App.checkUpdate(true); } });
     $("#cp-save").addEventListener("click", async function () {
       var err = $("#cp-err");
@@ -2804,7 +2844,7 @@
           x.newTags.forEach(function (no) { newTags[no] = { tagNo: no, type: "OT", area: x.area || "", descEn: t("imp.tagDesc") }; });
         });
         if (Object.keys(newAreas).length) { await S.addAreas(Object.keys(newAreas).map(function (k) { return newAreas[k]; })); }
-        if (Object.keys(newTags).length) { await S.importTags(Object.keys(newTags).map(function (k) { return newTags[k]; })); }
+        if (Object.keys(newTags).length) { await S.importTags(Object.keys(newTags).map(function (k) { return newTags[k]; }), { onlyNew: true }); }
         var now = new Date().toISOString();
         var recs = ready.map(function (x) {
           var at = ymdIso(x.date);

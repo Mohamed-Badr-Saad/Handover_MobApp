@@ -1,6 +1,7 @@
 // Cloudflare Worker for Plant Handover:
 //  - serves the app files (assets)
 //  - wakes the Supabase database once a day so the free project never pauses
+//  - sends phone notifications (/api/push)
 // Used when this folder is the root of the GitHub repo connected to Cloudflare.
 {
   "name": "handover-mobapp",
@@ -17,6 +18,9 @@
   // public values only (same as js/config.js) - never put the database password here
   "vars": {
     "SUPABASE_URL": "https://shqyrcdquakkavucahxl.supabase.co",
-    "SUPABASE_KEY": "sb_publishable_m_LTcdckErOdxIM89BN9wA_tHU8ZUAg"
+    "SUPABASE_KEY": "sb_publishable_m_LTcdckErOdxIM89BN9wA_tHU8ZUAg",
+    // who sends the phone notifications (required by Apple/Google push services)
+    "VAPID_SUBJECT": "https://mohamed-badr-nine.vercel.app"
   }
+  // Secrets (set in Cloudflare, never here): VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, PUSH_SECRET
 }

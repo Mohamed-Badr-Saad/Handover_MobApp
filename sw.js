@@ -2,9 +2,10 @@
    Keeps the app itself (pages, styles, scripts, icons) on the phone so it
    opens instantly and still shows its screens without a connection.
    Data never goes through this cache: Supabase requests pass straight by.
+   It also shows phone notifications (push) and opens the right page on tap.
    Change VERSION whenever any app file changes - phones then pick up the new
    files and the app offers "Reload". */
-var VERSION = "ph-2026-10-31-8";
+var VERSION = "ph-2026-12-03-1";
 var SHELL = [
   "./",
   "index.html",
@@ -19,13 +20,15 @@ var SHELL = [
   "js/store.js",
   "js/views.js",
   "js/move.js",
+  "js/push.js",
   "js/app.js",
   "img/rashpetco.png",
   "img/shell.png",
   "img/icon-192.png",
   "img/icon-512.png",
   "img/icon-favicon.png",
-  "img/apple-touch-icon.png"
+  "img/apple-touch-icon.png",
+  "img/badge-96.png"
 ];
 /* Loaded only when needed (imports / templates), then kept. */
 var LATER = ["js/vendor/xlsx.full.min.js", "js/import-template.js"];
@@ -55,6 +58,7 @@ self.addEventListener("fetch", function (event) {
   if (req.method !== "GET") { return; }
   var url = new URL(req.url);
   if (url.origin !== self.location.origin) { return; }            // Supabase etc.: straight to the network
+  if (url.pathname.indexOf("/api/") >= 0) { return; }              // Worker endpoints: never cached
 
   if (req.mode === "navigate") {
     // Page: fresh when online, the saved copy when not.
@@ -77,6 +81,46 @@ self.addEventListener("fetch", function (event) {
         }
         return res;
       });
+    })
+  );
+});
+
+/* ------------------------------------------------------------ notifications */
+
+self.addEventListener("push", function (event) {
+  var m = {};
+  try { m = event.data ? event.data.json() : {}; } catch (e) { m = { body: event.data ? event.data.text() : "" }; }
+  var title = m.title || "Plant Handover";
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(title, {
+      body: m.body || "",
+      icon: "img/icon-192.png",
+      badge: "img/badge-96.png",
+      tag: m.tag || "plant-handover",
+      renotify: true,
+      data: { url: m.url || "#/notifications" }
+    }),
+    // tell open copies of the app to refresh the bell count
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (list) {
+      list.forEach(function (c) { c.postMessage({ type: "push", id: m.id || "" }); });
+    })
+  ]));
+});
+
+self.addEventListener("notificationclick", function (event) {
+  event.notification.close();
+  var hash = (event.notification.data && event.notification.data.url) || "#/notifications";
+  var target = new URL("./" + (hash.charAt(0) === "#" ? hash : "#" + hash), self.registration.scope).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (list) {
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        if (c.url.indexOf(self.registration.scope) === 0 && "focus" in c) {
+          c.postMessage({ type: "open", hash: hash });       // the app moves to that page
+          return c.focus();
+        }
+      }
+      return self.clients.openWindow(target);
     })
   );
 });

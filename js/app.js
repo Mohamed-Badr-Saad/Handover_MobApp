@@ -7,7 +7,7 @@
 (function (global) {
   "use strict";
 
-  global.APP_VERSION = "1.1.4";
+  global.APP_VERSION = "1.2.0";
 
   var esc = global.Util.esc;
   var t = global.t;
@@ -249,6 +249,17 @@
     if (!global.location.hash || start.parts[0] === "dashboard") { navigate("dashboard", true); }
     else { state.parts = start.parts; state.query = start.query; render(); }
     setTimeout(maybeShowInstall, 1500);
+    setTimeout(maybeAskPush, 4000);
+  }
+
+  /* Phone notifications: keep this phone's registration current, and invite to
+     turn them on. On phones the app is installed first (iPhone requires it). */
+  function maybeAskPush() {
+    if (!state.user || !global.Push) { return; }
+    global.Push.sync();
+    if (!isStandalone() && /^(android|ios)/.test(platform())) { return; }
+    if (sheetOpen) { return; }
+    global.Push.maybePrompt();
   }
 
   function paintCredits() {
@@ -646,6 +657,13 @@
       refreshBadges();
     });
     global.addEventListener("offline", paintOnline);
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", function (e) {
+        var d = e.data || {};
+        if (d.type === "push" && state.user) { S.invalidate(); refreshBadges(); }
+        if (d.type === "open" && state.user && /^#\/[\w\/-]*$/.test(d.hash || "")) { global.location.hash = d.hash; }
+      });
+    }
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible" && state.user) { S.invalidate(); refreshBadges(); checkUpdate(false); }
     });
@@ -689,6 +707,7 @@
     S.setView("engineers");
     paintViewSwitch();
     paintUnread(0);
+    if (global.Push) { try { await global.Push.forget(); } catch (e) { /* ignore */ } }
     await S.signOut();
     try { global.history.replaceState(null, "", "#/"); } catch (e) { /* ignore */ }
     global.UI.toast(t("pwa.signedOut"));

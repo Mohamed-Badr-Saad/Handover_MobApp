@@ -8,3 +8,9 @@ wrangler.jsonc
 .git/
 node_modules/
 .wrangler/
+dev/
+package.json
+pnpm-lock.yaml
+package-lock.json
+.dev.vars
+.env*

@@ -1,0 +1,15 @@
+{
+  "name": "plant-handover-mobile",
+  "private": true,
+  "version": "1.2.0",
+  "description": "Plant Handover (mobile) - static PWA + Supabase + Cloudflare Worker. Scripts are for LOCAL testing only.",
+  "type": "module",
+  "scripts": {
+    "db:start": "npx --yes supabase start",
+    "db:stop": "npx --yes supabase stop",
+    "db:reset": "npx --yes supabase db reset",
+    "db:status": "npx --yes supabase status",
+    "dev": "node dev/serve.mjs",
+    "vapid": "node worker/vapid-keys.mjs"
+  }
+}
