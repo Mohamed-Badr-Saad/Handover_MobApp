@@ -21,7 +21,7 @@
 
   var STATUSES = ["draft", "info", "info_followup"];
   var FOLLOWUP = "info_followup";
-  var TYPE_EN = { TX: "Transmitter", GA: "Gauge", XV: "On-Off Valve", SW: "Switch", CV: "Control Valve", PCV: "PCV", OT: "Other" };
+  var TYPE_EN = { TX: "Transmitter", GA: "Gauge", XV: "On-Off Valve", SW: "Switch", CV: "Control Valve", PCV: "PCV", FG: "Fire & Gas device", OT: "Other" };
   var SIGN_IN_ROLES = ["engineer", "manager", "administrator"];
 
   var me = null;                                  // my staff row (app shape)
@@ -110,7 +110,7 @@
     return {
       id: r.id, employeeId: r.employee_id || "", name: r.name, jobTitle: r.job_title || "",
       department: r.department || "", role: r.role || "", active: r.active !== false,
-      isAdmin: !!r.is_admin, password: r.auth_user_id ? true : null, hasAccount: !!r.auth_user_id,
+      isAdmin: !!r.is_admin, hidden: !!r.hidden, password: r.auth_user_id ? true : null, hasAccount: !!r.auth_user_id,
       passwordSetAt: r.password_set_at || null, readAllAt: r.read_all_at || null
     };
   }
@@ -345,6 +345,13 @@
 
   async function loadTags(full) {
     var saved = full ? null : await idb.get("tags2");
+    // An administrator deleted tags: the saved list may still hold them, so start afresh.
+    var mark = saved ? saved.reset || "" : "";
+    try {
+      var rs = must(await sb.from("settings").select("value").eq("key", "tags_reset").maybeSingle(), "settings");
+      mark = rs && rs.value ? String(rs.value.at || "") : "";
+    } catch (e) { /* no connection: keep the saved list as it is */ }
+    if (saved && (saved.reset || "") !== mark) { saved = null; }
     var since = saved && saved.since;
     var map = {};
     if (saved && saved.list) { saved.list.forEach(function (t) { map[t.tag_no] = t; }); }
@@ -353,10 +360,12 @@
     var list = Object.keys(map).map(function (k) { return map[k]; });
     master.allTags = list.map(tagOut);
     master.tags = master.allTags.filter(function (t) { return t.active !== false; });
-    idb.set("tags2", { list: list, since: since });
+    idb.set("tags2", { list: list, since: since, reset: mark });
   }
 
-  function users() { return master.staff; }
+  /* Everyone except hidden service accounts (pickers, lists). allUsers(): really everyone. */
+  function users() { return master.staff.filter(function (u) { return !u.hidden; }); }
+  function allUsers() { return master.staff; }
   function userById(id) {
     for (var i = 0; i < master.staff.length; i++) { if (master.staff[i].id === id) { return master.staff[i]; } }
     return null;
@@ -453,6 +462,14 @@
     await loadTags();
     return tagByNumberAny(t.tagNo);
   }
+  /* Remove a tag from the register (administrators only). Handovers keep the
+     tag number in their own text. */
+  async function deleteTag(tagNo) {
+    var no = cleanTagNo(tagNo);
+    var res = must(await sb.from("equipment_tags").delete().eq("tag_no", no).select("tag_no"), "tag");
+    if (!res || !res.length) { var pe = new Error("tag: not allowed"); pe.name = "PermissionError"; throw pe; }
+    await loadTags(true);
+  }
   async function bulkSetArea(tagNos, area) {
     var parts = chunks(tagNos || [], 200);
     for (var i = 0; i < parts.length; i++) {
@@ -468,6 +485,8 @@
       employee_id: u.employeeId || null, name: u.name, job_title: u.jobTitle || "", department: u.department || "",
       role: u.role || "technician", active: u.active !== false, is_admin: !!u.isAdmin
     };
+    // only sent when it matters, so saving people works before the "hidden" column exists
+    if (u.hidden || (userById(u.id) || {}).hidden) { row.hidden = !!u.hidden; }
     if (u.id && userById(u.id)) { must(await sb.from("staff").update(row).eq("id", u.id), "staff"); }
     else { must(await sb.from("staff").insert(row), "staff"); }
     master.staff = (await fetchAll("staff", "*", "name")).map(staffOut);
@@ -1150,10 +1169,10 @@
     connected: function () { return !!me; },
     isOffline: function () { return offline || !global.navigator.onLine; }, isNetworkError: isNetworkError,
     // master lists
-    loadMaster: loadMaster, loadTags: loadTags, users: users, userById: userById, canSignIn: canSignIn,
+    loadMaster: loadMaster, loadTags: loadTags, users: users, allUsers: allUsers, userById: userById, canSignIn: canSignIn,
     tags: tags, allTags: allTags, tagByNumber: tagByNumber, upperEquipmentList: upperEquipmentList, structure: structure,
     addArea: addArea, addAreas: addAreas, removeArea: removeArea,
-    importTags: importTags, upsertTag: upsertTag, addTag: addTag, tagByNumberAny: tagByNumberAny, cleanTagNo: cleanTagNo, bulkSetArea: bulkSetArea,
+    importTags: importTags, upsertTag: upsertTag, addTag: addTag, deleteTag: deleteTag, tagByNumberAny: tagByNumberAny, cleanTagNo: cleanTagNo, bulkSetArea: bulkSetArea,
     upsertUser: upsertUser, setUserActive: setUserActive, loadStandardStaff: loadStandardStaff,
     clearUserPassword: clearUserPassword,
     // views

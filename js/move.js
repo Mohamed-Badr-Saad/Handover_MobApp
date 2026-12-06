@@ -213,7 +213,7 @@
   async function moveStaff(oldUsers) {
     function findNew(u) {
       var emp = String(u.employeeId || "").trim().toLowerCase();
-      var list = S.users();
+      var list = S.allUsers();
       for (var i = 0; i < list.length; i++) {
         if (list[i].id === u.id) { return list[i]; }
         if (emp && String(list[i].employeeId || "").trim().toLowerCase() === emp) { return list[i]; }
@@ -238,7 +238,7 @@
       var now = findNew(u);
       if (now) { map[u.id] = now.id; }
     }
-    S.users().forEach(function (x) { map[x.id] = x.id; });
+    S.allUsers().forEach(function (x) { map[x.id] = x.id; });
     return { map: map, added: added, updated: updated };
   }
 
@@ -270,10 +270,14 @@
         esc(label || t("move.step." + key)) + (detail ? ' <span class="faint">— ' + esc(detail) + "</span>" : "");
     };
   }
+  /* boxSel: the page's step list, or a function(state, label, detail) when run
+     without a screen (the scheduled monthly backup, tools/online-backup.mjs). */
   function stepper(boxSel) {
     var failed = 0;
     async function step(key, fn, label) {
-      var paint = stepRow(boxSel, key, label);
+      var paint = typeof boxSel === "function"
+        ? function (state, detail) { boxSel(state, label || key, detail || ""); }
+        : stepRow(boxSel, key, label);
       paint("run");
       try { var detail = await fn(function (d) { paint("run", String(d)); }); paint("ok", detail || ""); return true; }
       catch (e) { failed++; S.log("folder", key, e && e.message); paint("err", (e && e.message) || String(e)); return false; }
@@ -445,7 +449,7 @@
   }
 
   function oldUsers() {
-    return S.users().map(function (u) {
+    return S.allUsers().map(function (u) {
       return { id: u.id, name: u.name, employeeId: u.employeeId || "", jobTitle: u.jobTitle || "", department: u.department || "",
                role: u.role || "technician", active: u.active !== false, isAdmin: u.isAdmin || undefined };
     });
@@ -484,16 +488,16 @@
     return { done: done, failed: failed };
   }
 
-  async function exportHandoverData(parent, me) {
-    $("#st-box-exp").innerHTML = "";
-    var step = stepper("#st-box-exp");
+  async function exportHandoverData(parent, me, report) {
+    if (!report) { $("#st-box-exp").innerHTML = ""; }
+    var step = stepper(report || "#st-box-exp");
     var folderName = "HandoverData_" + stamp();
     var data = null, set = null;
     await step("exp-read", async function (progress) {
       set = await gather(progress);
       return t("folder.readDone", { n: num(set.all.length) });
     }, t("folder.step.read"));
-    if (!set) { return; }
+    if (!set) { return { folder: null, failed: step.failed() || 1 }; }
     await step("exp-master", async function () {
       data = await mkdir(parent, [folderName, "data"]);
       var master = await mkdir(data, ["master"]);
@@ -502,9 +506,9 @@
       var st = S.structure();
       await writeJson(master, "structure.json", { plants: [], areas: oldAreas(), units: [], shifts: st.shifts, equipmentTypes: st.equipmentTypes });
       await writeJson(master, "equipment_tags.json", { tags: oldTags() });
-      return num(S.users().length) + " / " + num(st.areas.length) + " / " + num(S.allTags().length);
+      return num(S.allUsers().length) + " / " + num(st.areas.length) + " / " + num(S.allTags().length);
     }, t("folder.step.master"));
-    if (!data) { return; }
+    if (!data) { return { folder: null, failed: step.failed() || 1 }; }
     await step("exp-handovers", async function (progress) {
       var ho = await mkdir(data, ["handovers"]);
       var shards = {};
@@ -557,18 +561,19 @@
       "- Shared-folder app: open index.html and choose THIS folder (" + folderName + ").\r\n" +
       "  Everyone sets a new password the first time (passwords are not exported).\r\n" +
       "- Mobile app: Administration > Shared folder > Import, and choose this folder.\r\n");
-    finishExport(folderName, step);
+    if (!report) { finishExport(folderName, step); }
+    return { folder: folderName, failed: step.failed() };
   }
 
-  async function exportBackup(parent, me) {
-    $("#st-box-exp").innerHTML = "";
-    var step = stepper("#st-box-exp");
+  async function exportBackup(parent, me, report) {
+    if (!report) { $("#st-box-exp").innerHTML = ""; }
+    var step = stepper(report || "#st-box-exp");
     var set = null, bundle = null;
     await step("exp-read", async function (progress) {
       set = await gather(progress);
       return t("folder.readDone", { n: num(set.all.length) });
     }, t("folder.step.read"));
-    if (!set) { return; }
+    if (!set) { return { folder: null, failed: step.failed() || 1 }; }
     bundle = {
       kind: "plant-handover-backup", format: 2, exportedAt: new Date().toISOString(), by: me ? me.name : "",
       users: oldUsers(), areas: oldAreas(), tags: oldTags(),
@@ -593,12 +598,13 @@
       await writeFile(dir, "plant-handover-backup.json", json);
       return global.Fmt.bytes(json.length);
     }, t("folder.step.json"));
-    if (!dir) { return; }
+    if (!dir) { return { folder: null, failed: step.failed() || 1 }; }
     await step("exp-files", async function (progress) {
       var res = await copyAttachments(set.all, await mkdir(dir, ["attachments"]), progress);
       return num(res.done) + (res.failed ? " · " + t("folder.filesFailed", { n: res.failed }) : "");
     }, t("folder.step.files"));
-    finishExport(folderName, step);
+    if (!report) { finishExport(folderName, step); }
+    return { folder: folderName, failed: step.failed() };
   }
 
   function finishExport(folderName, step) {
@@ -861,6 +867,8 @@
 
   global.MoveData = {
     page: page, deletePage: deletePage,
+    // used by the scheduled monthly backup (tools/online-backup.mjs)
+    exportHandoverData: exportHandoverData, exportBackup: exportBackup,
     // exposed for tests
     folderSource: folderSource, backupSource: backupSource, toOld: toOld, remapper: remapper
   };

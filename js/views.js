@@ -1648,7 +1648,8 @@
         "<h1>" + esc(tag.tagNo) + "</h1><p>" + esc(tagDesc(tag)) + "</p></div>" +
         '<div class="spacer"></div>' +
         '<div class="btn-row"><button class="btn primary" id="new-for-tag">' + esc(t("ho.new")) + "</button>" +
-        (S.isAdmin() ? '<button class="btn" id="edit-tag">' + esc(t("common.edit")) + "</button>" : "") +
+        (S.isAdmin() ? '<button class="btn" id="edit-tag">' + esc(t("common.edit")) + "</button>" +
+          '<button class="btn danger" id="del-tag">' + esc(t("common.delete")) + "</button>" : "") +
         '<button class="btn ghost" id="btn-back">' + esc(t("common.back")) + "</button></div>" +
       "</div>" +
 
@@ -1700,6 +1701,24 @@
     if ($("#edit-tag")) {
       $("#edit-tag").addEventListener("click", function () {
         tagDialog({ tag: tag, onDone: function () { equipmentDetail(tagNo); } });
+      });
+    }
+    if ($("#del-tag")) {
+      $("#del-tag").addEventListener("click", async function () {
+        var ok = await global.UI.confirm(
+          related.length ? t("eq.deleteUsed", { tag: tag.tagNo, n: global.Fmt.num(related.length) }) : t("eq.deleteConfirm", { tag: tag.tagNo }),
+          { title: t("eq.deleteTitle"), okLabel: t("eq.deleteGo"), danger: true });
+        if (!ok) { return; }
+        global.UI.busy(true, t("common.saving"));
+        try {
+          await S.deleteTag(tag.tagNo);
+          global.UI.busy(false);
+          global.UI.toast(t("eq.deleted", { tag: tag.tagNo }), "ok");
+          go("#/equipment");
+        } catch (e) {
+          global.UI.busy(false);
+          global.UI.toast(e.name === "PermissionError" ? t("eq.adminOnly") : !navigator.onLine ? t("eq.offline") : t("err.write"), "err");
+        }
       });
     }
     $$("[data-goto]").forEach(function (el) {
@@ -1981,10 +2000,11 @@
 
     /* ---- staff ---- */
     function renderStaff() {
-      var list = S.users();
+      var list = S.allUsers();
       $("#staff-body").innerHTML = list.length ? list.map(function (u) {
         return "<tr" + (u.active === false ? ' style="opacity:.55"' : "") + ">" +
-          "<td><b>" + esc(personName(u)) + "</b>" + (u.isAdmin ? ' <span class="badge s-info">' + esc(t("admin.adminBadge")) + "</span>" : "") + "</td>" +
+          "<td><b>" + esc(personName(u)) + "</b>" + (u.isAdmin ? ' <span class="badge s-info">' + esc(t("admin.adminBadge")) + "</span>" : "") +
+            (u.hidden ? ' <span class="badge">' + esc(t("admin.hiddenBadge")) + "</span>" : "") + "</td>" +
           "<td>" + esc(u.jobTitle || "—") + "</td>" +
           "<td>" + esc(u.role ? t("role." + u.role) : "—") + "</td>" +
           "<td>" + esc(u.employeeId || "\u2014") + "</td>" +
@@ -2091,9 +2111,9 @@
     $("#load-staff").addEventListener("click", async function () {
       global.UI.busy(true, t("common.saving"));
       try {
-        var was = S.users().length;
+        var was = S.allUsers().length;
         await S.loadStandardStaff();
-        var added = S.users().length - was;
+        var added = S.allUsers().length - was;
         global.UI.toast(added ? t("admin.loadStaffDone", { n: global.Fmt.num(added) }) : t("admin.loadStaffNone"), "ok");
         renderStaff();
       } catch (e) { global.UI.toast(t("err.write"), "err"); }
@@ -2251,6 +2271,8 @@
       "</div>" +
       '<label class="check-line"><input type="checkbox" id="s-admin"> <span>' + esc(t("admin.isAdmin")) + "</span></label>" +
       '<p class="small faint" style="margin:4px 0 0">' + esc(t("admin.isAdminDesc")) + "</p>" +
+      '<label class="check-line"><input type="checkbox" id="s-hidden"> <span>' + esc(t("admin.hiddenLabel")) + "</span></label>" +
+      '<p class="small faint" style="margin:4px 0 0">' + esc(t("admin.hiddenDesc")) + "</p>" +
       '<div class="err-msg hidden" id="s-err"></div>';
 
     if (existing) {
@@ -2260,6 +2282,7 @@
       body.querySelector("#s-dep").value = existing.department || "";
       body.querySelector("#s-role").value = existing.role || "engineer";
       body.querySelector("#s-admin").checked = !!existing.isAdmin;
+      body.querySelector("#s-hidden").checked = !!existing.hidden;
     }
 
     global.UI.modal({
@@ -2284,6 +2307,7 @@
               department: $("#s-dep", b).value.trim(),
               role: $("#s-role", b).value,
               isAdmin: $("#s-admin", b).checked,
+              hidden: $("#s-hidden", b).checked,
               active: existing ? (existing.active !== false) : true,
               createdAt: existing ? existing.createdAt : new Date().toISOString()
             };

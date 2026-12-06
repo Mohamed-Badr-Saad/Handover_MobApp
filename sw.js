@@ -5,7 +5,7 @@
    It also shows phone notifications (push) and opens the right page on tap.
    Change VERSION whenever any app file changes - phones then pick up the new
    files and the app offers "Reload". */
-var VERSION = "ph-2026-12-03-1";
+var VERSION = "ph-2026-12-07-2";
 var SHELL = [
   "./",
   "index.html",
