@@ -1,0 +1,70 @@
+# Plant Handover - monthly backup of the ONLINE database into OneDrive / SharePoint.
+# Runs in GitHub's cloud on the 1st of every month (and whenever you press "Run workflow").
+# Makes two zips with the app's own export code and uploads them to the backup folder:
+#   Plant_Handover_LOCAL_HandoverData_<date>.zip  - opens in the local (shared-folder) app
+#   Plant_Handover_ONLINE_backup_<date>.zip       - restore into the online app
+# Setup and secrets: see BACKUP_SETUP.md
+name: Monthly backup to OneDrive
+
+on:
+  schedule:
+    - cron: "23 4 1 * *"          # 04:23 UTC on the 1st = 06:23 Cairo time
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monthly-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Export the online database (signs in as the backup administrator)
+        env:
+          HANDOVER_BACKUP_NAME: ${{ secrets.HANDOVER_BACKUP_NAME }}
+          HANDOVER_BACKUP_PASSWORD: ${{ secrets.HANDOVER_BACKUP_PASSWORD }}
+        run: node tools/online-backup.mjs "$RUNNER_TEMP/export"
+
+      - name: Zip the two backups
+        run: |
+          set -e
+          stamp=$(date -u +%Y-%m-%d_%H%M)
+          mkdir -p "$RUNNER_TEMP/zips"
+          cd "$RUNNER_TEMP/export"
+          hd=$(ls -d HandoverData_* | head -n1)
+          bk=$(ls -d Plant_Handover_backup_* | head -n1)
+          zip -rq -9 "$RUNNER_TEMP/zips/Plant_Handover_LOCAL_HandoverData_${stamp}.zip" "$hd"
+          zip -rq -9 "$RUNNER_TEMP/zips/Plant_Handover_ONLINE_backup_${stamp}.zip" "$bk"
+          ls -la "$RUNNER_TEMP/zips"
+
+      - name: Upload to OneDrive (every backup is kept)
+        env:
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+          MS_REFRESH_TOKEN: ${{ secrets.MS_REFRESH_TOKEN }}
+          ONEDRIVE_FOLDER: ${{ secrets.ONEDRIVE_FOLDER }}
+          KEEP: "0"             # 0 = never delete old backups
+          TOKEN_OUT: ${{ runner.temp }}/rt.txt
+        run: node tools/onedrive.mjs upload "$RUNNER_TEMP"/zips/*.zip
+
+      # Microsoft gives a fresh sign-in token every time; save it so next month still works.
+      - name: Save the renewed Microsoft sign-in
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.SECRETS_PAT }}
+        run: |
+          if [ -s "$RUNNER_TEMP/rt.txt" ]; then
+            gh secret set MS_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < "$RUNNER_TEMP/rt.txt"
+            echo "Saved."
+          fi
+          rm -f "$RUNNER_TEMP/rt.txt"

@@ -1,0 +1,36 @@
+# One-time (or after a password change / "sign-in expired" error):
+# connects the monthly backup to your Microsoft account.
+# Press "Run workflow", open the run's log, go to the address shown and enter the code.
+name: Connect OneDrive (backup sign-in)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  connect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Sign in with a code (look here for the code)
+        env:
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
+          MS_TENANT_ID: ${{ secrets.MS_TENANT_ID }}
+          TOKEN_OUT: ${{ runner.temp }}/rt.txt
+        run: node tools/onedrive.mjs connect
+
+      - name: Save the sign-in as a secret
+        env:
+          GH_TOKEN: ${{ secrets.SECRETS_PAT }}
+        run: |
+          gh secret set MS_REFRESH_TOKEN --repo "$GITHUB_REPOSITORY" < "$RUNNER_TEMP/rt.txt"
+          rm -f "$RUNNER_TEMP/rt.txt"
+          echo "OneDrive is connected. You can now run 'Monthly backup to OneDrive'."
