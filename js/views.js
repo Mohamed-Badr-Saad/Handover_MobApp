@@ -256,7 +256,7 @@
 
   /* ============================ HANDOVER LIST ============================ */
 
-  var listFilters = { q: "", status: "", area: "", from: "", to: "", creator: "", worked: "", tag: "", src: "", mine: false };
+  var listFilters = { q: "", status: "", area: "", from: "", to: "", creator: "", worked: "", tag: "", src: "", mine: false, impBy: "", impAt: "" };
   var LIST_PAGE = 200;
   var lastListRows = [];
 
@@ -271,6 +271,7 @@
       if (query.d === "week") { listFilters.from = daysAgo(6); listFilters.to = ""; }
       if (query.d === "month") { listFilters.from = daysAgo(29); listFilters.to = ""; }
       if (query.mine && global.App.user()) { listFilters.creator = global.App.user().id; }
+      if (query.impat) { listFilters = { q: "", status: "", area: "", from: "", to: "", creator: "", worked: "", tag: "", src: "", mine: false, impBy: query.imp || "", impAt: query.impat }; }
     }
 
     var statusOptions = ['<option value="">' + esc(t("ho.status")) + " \u2013 " + esc(t("common.all")) + "</option>",
@@ -359,6 +360,15 @@
           var onTag = (h.tags || []).some(function (n) { return global.Util.normalize(n).indexOf(want) >= 0; });
           if (!onTag) { return false; }
         }
+        if (listFilters.impAt) {
+          if (h.importedFrom !== "excel") { return false; }
+          if (listFilters.impBy && (!h.importedBy || h.importedBy.id !== listFilters.impBy)) { return false; }
+          var hat = h.importedAt || h.createdAt || "";
+          if (hat !== listFilters.impAt) {
+            var t0 = Date.parse(listFilters.impAt), ht = Date.parse(hat);
+            if (!(t0 && ht && ht <= t0 + 120000 && ht >= t0 - 600000)) { return false; }
+          }
+        }
         if (q && S.searchText(h).indexOf(q) < 0) { return false; }
         return true;
       });
@@ -373,6 +383,11 @@
         : "";
       if ($("#f-creator-x")) {
         $("#f-creator-x").addEventListener("click", function () { listFilters.creator = ""; shown = LIST_PAGE; render(); });
+      }
+      if (listFilters.impAt) {
+        var impWho = listFilters.impBy ? S.userById(listFilters.impBy) : null;
+        $("#f-chips").innerHTML += '<span class="tag-chip" style="font-family:inherit">' + esc(t("ho.importedBy", { user: impWho ? personName(impWho) : t("common.someone") })) + " \u00b7 " + esc(global.Fmt.dateTime(listFilters.impAt)) + ' <span class="x" id="f-imp-x">\u00d7</span></span>';
+        if ($("#f-imp-x")) { $("#f-imp-x").addEventListener("click", function () { listFilters.impAt = ""; listFilters.impBy = ""; shown = LIST_PAGE; render(); }); }
       }
       // Thousands of imported entries would make one giant page, so draw a
       // page at a time. Filters and the CSV export still cover every match.
@@ -399,7 +414,7 @@
     });
     $("#f-tag").addEventListener("input", global.Util.debounce(apply, 220));
     $("#f-clear").addEventListener("click", function () {
-      listFilters = { q: "", status: "", area: "", from: "", to: "", creator: "", worked: "", tag: "", src: "", mine: false };
+      listFilters = { q: "", status: "", area: "", from: "", to: "", creator: "", worked: "", tag: "", src: "", mine: false, impBy: "", impAt: "" };
       handoverList(null);
     });
     $("#f-export").addEventListener("click", function () { exportHandovers(lastListRows); });
@@ -948,6 +963,11 @@
     if (!rec) { view().innerHTML = emptyBlock(t("err.notFound")); return; }
     var st = S.structure();
     var me = global.App.user();
+    // Next / Previous within the list the user came from (the current filter).
+    var navList = lastListRows || [], navIdx = -1;
+    for (var _n = 0; _n < navList.length; _n++) { if (navList[_n].id === id) { navIdx = _n; break; } }
+    var navPrev = navIdx > 0 ? navList[navIdx - 1] : null;
+    var navNext = (navIdx >= 0 && navIdx < navList.length - 1) ? navList[navIdx + 1] : null;
     var mayEdit = canEditHandover(rec);
     markHandoverSeen(rec.id);
 
@@ -983,13 +1003,16 @@
           '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
             "<h1>" + esc(rec.title) + "</h1>" + statusBadge(rec.status) + (rec.archived ? archiveBadge(rec) : "") + (rec.restricted ? restrictedBadge() : "") +
           "</div>" +
-          '<p>' + esc(t("ho.createdBy")) + " " + esc(authorText) + " · " + esc(createdText) + "</p>" +
+          '<p>' + esc(t("ho.createdBy")) + " " + esc(authorText) + " · " + esc(createdText) +
+            (navIdx >= 0 ? ' · <span class="faint">' + esc(t("ho.position", { i: global.Fmt.num(navIdx + 1), n: global.Fmt.num(navList.length) })) + "</span>" : "") + "</p>" +
         "</div>" +
         '<div class="spacer"></div>' +
         '<div class="btn-row">' +
           (mayEdit ? '<button class="btn" id="btn-status">' + esc(t("ho.changeStatus")) + "</button>" : "") +
           (mayEdit ? '<button class="btn" id="btn-edit">' + esc(t("common.edit")) + "</button>" : "") +
           (mayEdit ? '<button class="btn danger" id="btn-delete">' + esc(t("del.button")) + "</button>" : "") +
+          (navPrev ? '<button class="btn" id="btn-prev">\u2190 ' + esc(t("ho.prev")) + "</button>" : "") +
+          (navNext ? '<button class="btn" id="btn-next">' + esc(t("ho.next")) + " \u2192</button>" : "") +
           '<button class="btn ghost" id="btn-back">' + esc(t("common.back")) + "</button>" +
         "</div>" +
       "</div>" +
@@ -1071,6 +1094,8 @@
     });
 
     $("#btn-back").addEventListener("click", function () { go("#/handovers"); });
+    if ($("#btn-prev")) { $("#btn-prev").addEventListener("click", function () { go("#/handover/" + navPrev.id); }); }
+    if ($("#btn-next")) { $("#btn-next").addEventListener("click", function () { go("#/handover/" + navNext.id); }); }
     if (mayEdit) {
       $("#btn-edit").addEventListener("click", function () { go("#/handover/" + rec.id + "/edit"); });
       $("#btn-status").addEventListener("click", changeStatus);
@@ -1802,6 +1827,7 @@
           '<div class="r1"><h4>' + esc(notifText(n)) + "</h4>" +
             (unread ? '<span class="badge s-info unread-badge">' + esc(t("notif.unread")) + "</span>" : "") + "</div>" +
           (n.title ? '<div class="snippet">' + esc(n.title) + "</div>" : "") +
+          (n.type === "import" ? '<div class="small" style="color:var(--accent)">' + esc(t("notif.viewImported")) + "</div>" : "") +
           '<div class="r2"><span>' + esc(global.Fmt.dateTime(n.at)) + "</span></div></div>";
       }).join("") + "</div>" : emptyBlock(t("notif.none")));
 
@@ -1820,6 +1846,11 @@
           if (b) { b.remove(); }
           global.App.adjustUnread(-1);
           global.App.refreshBadges();
+        }
+        if (n && n.type === "import") {
+          var impAt = n.text || n.at || "";
+          go("#/handovers?imp=" + encodeURIComponent((n.actor && n.actor.id) || "") + "&impat=" + encodeURIComponent(impAt));
+          return;
         }
         var id = el.getAttribute("data-id");
         if (id) { go("#/handover/" + id); }
@@ -2901,8 +2932,8 @@
         var closed = recs.length - open;
         var actor = { id: me.id, name: me.name };
         try {
-          if (open) { await S.addNotification({ type: "import", actor: actor, handoverId: "", count: open, title: t("imp.notifTitle", { n: open }) }); }
-          if (closed) { await S.addNotification({ type: "import", actor: actor, handoverId: "", count: closed, title: t("imp.notifTitle", { n: closed }), restricted: "managers" }); }
+          if (open) { await S.addNotification({ type: "import", actor: actor, handoverId: "", count: open, title: t("imp.notifTitle", { n: open }), text: now }); }
+          if (closed) { await S.addNotification({ type: "import", actor: actor, handoverId: "", count: closed, title: t("imp.notifTitle", { n: closed }), restricted: "managers", text: now }); }
         } catch (e) { /* the import itself succeeded */ }
         global.UI.busy(false);
         global.UI.toast(t(toManagers ? "imp.doneMgr" : "imp.done", { n: global.Fmt.num(recs.length) }), "ok");

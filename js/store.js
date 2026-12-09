@@ -145,7 +145,7 @@
   }
 
   var HEADER_COLS = "id,legacy_id,db,title,snippet,status,area,location,tags,team_ids,due_date,created_by,created_by_name," +
-    "created_by_original,created_at,updated_at,changed_at,archived,legacy_status,date_unknown,imported_from,source," +
+    "created_by_original,created_at,updated_at,changed_at,archived,legacy_status,date_unknown,imported_from,imported_at,imported_by,source," +
     "comment_count,attachment_count,open_actions,deleted_at,deleted_by_name";
 
   function headerOut(r) {
@@ -154,6 +154,8 @@
       area: r.area || "", location: r.location || "", tags: r.tags || [], teamIds: r.team_ids || [],
       restricted: r.db === "managers" ? "managers" : undefined,
       importedFrom: r.imported_from === "excel" ? "excel" : undefined,
+      importedAt: r.imported_at || undefined,
+      importedBy: r.imported_by ? { id: r.imported_by, name: (userById(r.imported_by) || {}).name || "" } : undefined,
       createdBy: { id: r.created_by || null, name: r.created_by_name || "", original: r.created_by_original || undefined },
       createdAt: r.created_at || null, updatedAt: r.updated_at || r.created_at || null, dueDate: r.due_date || null,
       commentCount: r.comment_count || 0, attachmentCount: r.attachment_count || 0,
@@ -531,7 +533,7 @@
 
   async function syncHeaders(force) {
     if (!me) { return; }
-    var key = "hdr:" + me.id + ":" + me.role;
+    var key = "hdr2:" + me.id + ":" + me.role;
     if (cache.key !== key) { cache = { map: null, since: null, at: 0, sorted: null, key: key }; }
     if (!cache.map) {
       var saved = await idb.get(key);
